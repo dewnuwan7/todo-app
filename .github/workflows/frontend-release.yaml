@@ -1,0 +1,153 @@
+name: Frontend Release Pipeline
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'frontend/**'
+
+concurrency:
+  group: frontend-release-${{ github.ref }}
+  cancel-in-progress: false
+
+
+jobs:
+  build-and-push:
+    runs-on: ubuntu-latest
+    defaults:
+       run:
+         working-directory: ./frontend
+    env:
+      REGISTRY: "${{vars.ACR_NAME}}.azurecr.io"
+    permissions:
+      contents: write
+      id-token: write
+    outputs:
+      image-tag: "${{env.REGISTRY}}/todo-frontend:${{ steps.version.outputs.new_tag }}"
+
+    
+    steps:
+      - name: Checkout repository
+        id: checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Github Tag Bump
+        uses: mathieudutour/github-tag-action@v7
+        id: version
+        with: 
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          release_branches: main
+          default_bump: patch
+          tag_prefix: ''
+          dry_run: true
+      
+      - name: Validate release version
+        env:
+          NEW_TAG: ${{ steps.version.outputs.new_tag }}
+        run: |
+          if [ -z "$NEW_TAG" ] || [ "$NEW_TAG" = "undefined" ]; then
+            echo "No new release version generated."
+            exit 1
+          fi
+
+          echo "Candidate release version: $NEW_TAG"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Build Docker image
+        id: build
+        uses: docker/build-push-action@v7
+        with:
+          context: ./frontend
+          load: true                                              #load the image to the local Docker daemon for scanning
+          push: false
+          tags: "${{env.REGISTRY}}/todo-frontend:${{ steps.version.outputs.new_tag }}"
+          cache-from: type=gha,scope=frontend-release             #BuildKit caching between release runs.
+          cache-to: type=gha,mode=max,scope=frontend-release
+        
+      - name: Scan image for vulnerabilities
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: "${{env.REGISTRY}}/todo-frontend:${{ steps.version.outputs.new_tag }}"
+          format: 'table'
+          exit-code: '1'
+          ignore-unfixed: true
+          vuln-type: 'os,library'
+          severity: 'CRITICAL,HIGH'  
+
+      - name: Azure Login
+        uses: Azure/login@v3.1.0
+        with:
+            subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+            tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+            client-id: ${{ secrets.AZURE_CLIENT_ID }}
+            
+      - name: Azure Container Registry Login
+        run: |
+          az acr login --name ${{ vars.ACR_NAME }}
+
+      - name: Push to ACR
+        run: docker push "${{env.REGISTRY}}/todo-frontend:${{ steps.version.outputs.new_tag }}"
+
+      - name: Publish Git tag
+        env:
+          NEW_TAG: ${{ steps.version.outputs.new_tag }}
+        run: |
+          git tag "$NEW_TAG" "$GITHUB_SHA"
+          git push origin "refs/tags/$NEW_TAG"
+      
+      - name: Verify published tag
+        env:
+          NEW_TAG: ${{ steps.version.outputs.new_tag }}
+        run: |
+          git ls-remote --exit-code --tags origin "refs/tags/$NEW_TAG"
+
+      - name: Lock tag in ACR
+        env:
+          NEW_TAG: ${{ steps.version.outputs.new_tag }}
+        run: |
+          az acr repository update \
+            --name ${{ vars.ACR_NAME }} \
+            --image "todo-frontend:$NEW_TAG" \
+            --write-enabled false
+        
+
+  gitops-update:
+    runs-on: ubuntu-latest
+    needs: build-and-push
+    env:
+      IMAGE_TAG: "${{ needs.build-and-push.outputs.image-tag }}"
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout GitOps repository
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ vars.GITOPS_REPO }}
+          ref: main
+          token: ${{ secrets.GITOPS_TOKEN }}
+          
+
+      - name: yq - portable yaml processor
+        uses: mikefarah/yq@v4.54.3
+        env:
+          IMAGE_TAG: ${{ env.IMAGE_TAG }}
+        with:
+          cmd: yq -i '(.spec.template.spec.containers[] | select(.name == "todo-frontend") | .image) = strenv(IMAGE_TAG)' deployment.yaml
+      
+      - name: Commit and push changes
+        run: |
+          git config --global user.name "github-actions[bot]"
+          git config --global user.email "github-actions[bot]@users.noreply.github.com"
+          git add deployment.yaml
+          
+          if git diff --cached --quiet; then
+            echo "No changes detected."
+          else
+            git commit -m "Update frontend image to ${IMAGE_TAG}"
+            git push
+          fi
