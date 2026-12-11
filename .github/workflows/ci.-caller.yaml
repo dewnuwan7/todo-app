@@ -1,0 +1,70 @@
+name: CI Caller
+
+on:
+  pull_request:
+    branches:
+      - main
+    paths:
+      - 'frontend/**'
+      - 'backend/**'
+
+
+jobs:
+    changes:
+        runs-on: ubuntu-latest
+        outputs:
+            frontend-changed: ${{ steps.changes.outputs.frontend }}
+            backend-changed: ${{ steps.changes.outputs.backend }}
+        steps:
+            - name: Checkout repository
+              uses: actions/checkout@v7
+       
+            - name: Paths Changes Filter
+              uses: dorny/paths-filter@v4.0.3
+              id: changes
+              with:
+                  filters: |
+                      frontend:
+                          - 'frontend/**'
+                      backend:
+                          - 'backend/**'
+    frontend:
+        needs: changes
+        if: needs.changes.outputs.frontend-changed == 'true'
+        uses: ./.github/workflows/frontend-ci.yaml
+
+    backend:
+        needs: changes
+        if: needs.changes.outputs.backend-changed == 'true'
+        uses: ./.github/workflows/backend-ci.yaml
+
+    ci:
+      if: Always()
+      needs: 
+        - changes
+        - frontend
+        - backend
+      runs-on: ubuntu-latest
+      steps:
+        - name: Validate CI Results
+          env:
+            CHANGES: ${{ needs.changes.result }}
+            FRONTEND: ${{ needs.frontend.result }}
+            BACKEND: ${{ needs.backend.result }}
+          run: |
+            if [[ "$CHANGES" != "success" ]]; then
+              echo "Change detection failed."
+              exit 1
+            fi
+
+            if [[ "$FRONTEND" != "success" && "$FRONTEND" != "skipped" ]]; then
+              echo "Frontend CI failed."
+              exit 1
+            fi
+
+            if [[ "$BACKEND" != "success" && "$BACKEND" != "skipped" ]]; then
+              echo "Backend CI failed."
+              exit 1
+            fi
+
+            echo "All relevant CI checks passed."
