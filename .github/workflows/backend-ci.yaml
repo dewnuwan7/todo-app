@@ -1,11 +1,7 @@
 name: Backed CI Pipeline
 
 on:
-  pull_request:
-    branches:
-      - main
-    paths:
-      - 'backend/**'
+  workflow_call:
 
 permissions:
   contents: read
