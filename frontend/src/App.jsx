@@ -46,7 +46,7 @@ export default function App() {
   return (
     <main className="mx-auto w-full max-w-md px-4 py-16 text-zinc-900">
 
-      <h1 className="text-2xl font-semibold tracking-tight">New Title Update</h1>
+      <h1 className="text-2xl font-semibold tracking-tight">ToDo App</h1>
 
 
       <form onSubmit={add} className="mt-6 flex gap-2">
