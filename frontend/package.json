@@ -9,7 +9,7 @@
     "preview": "vite preview",
     "test": "vitest run",
     "lint": "eslint .",
-    "prepare": "husky"
+    "prepare": "cd .. && husky frontend/.husky"
   },
     "lint-staged": {
     "*.{js,jsx,ts,tsx}": [ 
